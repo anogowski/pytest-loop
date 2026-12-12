@@ -98,6 +98,13 @@ You can also add these values to config files::
 
 Note: These loop times include setup and teardown operations as well. So if you have a test setup that takes 5
 seconds, your actual tests will run for 5 seconds less than your desired time.
+The duration is checked after each full pass and after any delay; an in-progress
+pass is allowed to finish. Fixtures retain their normal pytest scopes across
+passes and remaining fixtures are torn down when looping stops.
+
+Fixture teardown code can use :code:`PyTest_Loop.is_duration_mode_finished()`
+from :code:`pytest_loop` to check whether the duration has elapsed or looping
+has been stopped. It returns :code:`True` outside duration mode.
 
 looping a test until failure:
 ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^

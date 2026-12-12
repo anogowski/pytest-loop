@@ -4,6 +4,8 @@
 # file, You can obtain one at https://www.mozilla.org/en-US/MPL/2.0/.
 
 # System Imports
+import inspect
+import math
 import re
 import shutil
 import time
@@ -92,12 +94,23 @@ def pytest_configure(config: Config):
 
 class PyTest_Loop:
 	name = 'pytest-loop'
+	_start_time = 0.0
+	_total_duration = 0.0
+	_finished = True
+	_active_runs = 0
+
+	@classmethod
+	def is_duration_mode_finished(cls) -> bool:
+		"""Return whether duration looping has reached its final teardown."""
+		return cls._finished or time.monotonic() - cls._start_time > cls._total_duration
 
 	def __init__(self, config: Config):
 		# turn debug prints on only if "-vv" or more passed
 		level = logging.DEBUG if config.option.verbose > 1 else logging.INFO
 		self.logger = logging.getLogger(self.name)
 		self.logger.setLevel(level)
+		self._last_in_iteration = False
+		self._teardown_failed = False
 
 	@hookspec(firstresult=True)
 	def pytest_runtestloop(self, session: Session) -> bool:
@@ -110,33 +123,97 @@ class PyTest_Loop:
 		if session.config.option.collectonly:
 			return True
 
-		start_time: float = time.time()
+		start_time: float = time.monotonic()
 		total_time: float = self._get_total_time(session)
+		delay = self._get_delay_time(session)
+		if total_time > 0 and (not math.isfinite(delay) or delay < 0):
+			raise InvalidTimeParameterError("Delay must be a finite, non-negative number.")
+		previous_state = (self.__class__._start_time, self.__class__._total_duration, self.__class__._finished)
+		self.__class__._active_runs += 1
+		self.__class__._start_time = start_time
+		self.__class__._total_duration = total_time
+		self.__class__._finished = total_time == 0
 
 		count: int = 0
 
-		while total_time >= SHORTEST_AMOUNT_OF_TIME:  # need to run at least one for normal tests
-			count += 1
-			total_time = self._get_total_time(session)
+		try:
+			while session.items:
+				count += 1
 
-			for index, item in enumerate(session.items):
-				item: pytest.Item = item
-				item._report_sections.clear()  #clear reports for new test
+				for index, item in enumerate(session.items):
+					item._report_sections.clear()  # clear reports for new test
+					self._last_in_iteration = index + 1 == len(session.items)
+					if self._last_in_iteration:
+						self._teardown_failed = False
 
-				if total_time > SHORTEST_AMOUNT_OF_TIME:
-					self._print_loop_count(count)
-					item._nodeid = self._set_nodeid(item._nodeid, count)
+					if total_time > SHORTEST_AMOUNT_OF_TIME:
+						self._print_loop_count(count)
+						item._nodeid = self._set_nodeid(item._nodeid, count)
 
-				next_item: pytest.Item = session.items[index + 1] if index + 1 < len(session.items) else None
-				item.config.hook.pytest_runtest_protocol(item=item, nextitem=next_item)
-				if session.shouldfail:
-					raise session.Failed(session.shouldfail)
-				if session.shouldstop:
-					raise session.Interrupted(session.shouldstop)
-			if self._timed_out(session, start_time):
-				break  # exit loop
-			time.sleep(self._get_delay_time(session))
-		return True
+					if self._last_in_iteration:
+						next_item = session.items[0] if total_time > 0 else None
+					else:
+						next_item = session.items[index + 1]
+					item.config.hook.pytest_runtest_protocol(item=item, nextitem=next_item)
+					if session.shouldfail:
+						raise session.Failed(session.shouldfail)
+					if session.shouldstop:
+						raise session.Interrupted(session.shouldstop)
+				if self._teardown_failed and not self.is_duration_mode_finished():
+					time.sleep(delay)
+				if self._teardown_failed and self.is_duration_mode_finished():
+					self.__class__._finished = True
+				if total_time == 0 or self.__class__._finished:
+					break
+			return True
+		finally:
+			self.__class__._active_runs -= 1
+			if self.__class__._active_runs:
+				self.__class__._start_time, self.__class__._total_duration, self.__class__._finished = previous_state
+			else:
+				self.__class__._total_duration = 0.0
+				self.__class__._finished = True
+			self._last_in_iteration = False
+
+	@pytest.hookimpl(hookwrapper=True, tryfirst=True)
+	def pytest_runtest_teardown(self, item, nextitem):
+		if self._total_duration > 0 and (item.session.shouldfail or item.session.shouldstop):
+			self.__class__._finished = True
+		outcome = yield
+		if self._total_duration <= 0:
+			return
+		if outcome.excinfo:
+			self._teardown_failed = self._last_in_iteration
+			return
+
+		try:
+			session = item.session
+			if self._last_in_iteration and nextitem is item:
+				# The same item must still release its function-scoped fixtures.
+				self._teardown_exact(item, item.parent)
+
+			if session.shouldfail or session.shouldstop:
+				self.__class__._finished = True
+				self._teardown_exact(item, None)
+			elif self._last_in_iteration:
+				if not self.is_duration_mode_finished():
+					time.sleep(self._get_delay_time(session))
+				if self.is_duration_mode_finished():
+					self.__class__._finished = True
+					self._teardown_exact(item, None)
+		except BaseException as error:
+			self._teardown_failed = self._last_in_iteration
+			if hasattr(outcome, "force_exception"):
+				outcome.force_exception(error)
+			else:
+				raise
+
+	def _teardown_exact(self, item, nextitem):
+		teardown = item.session._setupstate.teardown_exact
+		if "item" in inspect.signature(teardown).parameters:
+			teardown(item, nextitem)
+		else:
+			teardown(nextitem)
 
 	def _set_nodeid(self, nodeid: str, count: int) -> str:
 		"""
@@ -146,7 +223,7 @@ class PyTest_Loop:
 		:param count: Current loop count.
 		:return: Formatted string for test name.
 		"""
-		pattern = "\[ \d+ \]"
+		pattern = r"\[ \d+ \]"
 		run_str = f"[ {count} ]"
 		if re.search(pattern, nodeid):
 			nodeid = re.sub(pattern, run_str, nodeid)
@@ -174,8 +251,8 @@ class PyTest_Loop:
 		minutes_in_seconds = session.config.option.minutes * SECONDS_IN_MINUTE
 		seconds = session.config.option.seconds
 		total_time = hours_in_seconds + minutes_in_seconds + seconds
-		if total_time < SHORTEST_AMOUNT_OF_TIME:
-			raise InvalidTimeParameterError(f"Total time cannot be less than: {SHORTEST_AMOUNT_OF_TIME}!")
+		if not math.isfinite(total_time) or total_time < SHORTEST_AMOUNT_OF_TIME:
+			raise InvalidTimeParameterError(f"Total time must be finite and at least {SHORTEST_AMOUNT_OF_TIME}!")
 		return total_time
 
 	def _timed_out(self, session: Session, start_time: float) -> bool:
@@ -185,7 +262,7 @@ class PyTest_Loop:
 		:param session: Pytest session object.
 		:return: Returns True if the timeout has expired, False otherwise.
 		"""
-		return time.time() - start_time > self._get_total_time(session)
+		return time.monotonic() - start_time > self._get_total_time(session)
 
 	def _print_loop_count(self, count: int):
 		"""

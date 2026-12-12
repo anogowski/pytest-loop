@@ -1,6 +1,11 @@
 Release Notes
 -------------
 
+**1.0.14**
+
+* Preserve shared fixtures between duration-based passes and finalize them when looping stops.
+* Expose ``PyTest_Loop.is_duration_mode_finished()`` for fixture teardown.
+
 **1.0.9 (2023-Oct-9)**
 
 * Fixed test names for non looped tests.

@@ -154,3 +154,221 @@ class Test_Loop:
 
 		# Make sure that that we get a '0' exit code for the testsuite
 		assert result.ret == 0
+
+	@pytest.mark.parametrize("multiple", [False, True])
+	def test_duration_preserves_shared_fixtures(self, testdir: Pytester, multiple):
+		testdir.makepyfile(test_duration="""
+            import pytest
+            from pytest_loop import PyTest_Loop
+
+            events = []
+            calls = 0
+
+            @pytest.fixture(scope="module", autouse=True)
+            def shared():
+                events.append("shared setup")
+                yield
+                events.append("shared teardown")
+                assert PyTest_Loop.is_duration_mode_finished()
+                assert events.count("shared setup") == 1
+                assert events.count("function setup") == 2 * %d
+                assert events.count("function teardown") == 2 * %d
+
+            @pytest.fixture(autouse=True)
+            def function():
+                events.append("function setup")
+                yield
+                events.append("function teardown")
+
+            def run():
+                global calls
+                calls += 1
+                assert not PyTest_Loop.is_duration_mode_finished()
+                if calls == 2 * %d:
+                    PyTest_Loop._start_time -= 100
+
+            def test_first():
+                run()
+
+            %s
+        """ % (2 if multiple else 1, 2 if multiple else 1,
+               2 if multiple else 1, "def test_second(): run()" if multiple else ""))
+		result = testdir.runpytest("--seconds=60", "-q")
+		result.assert_outcomes(passed=4 if multiple else 2)
+		assert result.ret == 0
+
+	def test_duration_timeout_during_delay_finalizes(self, testdir: Pytester):
+		testdir.makepyfile("""
+            import pytest
+            from pytest_loop import PyTest_Loop
+
+            calls = 0
+
+            @pytest.fixture(scope="session", autouse=True)
+            def shared():
+                yield
+                assert calls == 1
+                assert PyTest_Loop.is_duration_mode_finished()
+
+            def test_once():
+                global calls
+                calls += 1
+        """)
+		result = testdir.runpytest("--seconds=0.1", "--delay=0.2", "-q")
+		result.assert_outcomes(passed=1)
+		assert result.ret == 0
+
+	def test_duration_failure_finalizes_shared_fixtures(self, testdir: Pytester):
+		testdir.makepyfile("""
+            import pytest
+            from pytest_loop import PyTest_Loop
+
+            @pytest.fixture(scope="session", autouse=True)
+            def shared():
+                yield
+                assert PyTest_Loop.is_duration_mode_finished()
+                raise RuntimeError("finalizer error")
+
+            def test_failure():
+                assert False
+
+            def test_not_reached():
+                pass
+        """)
+		result = testdir.runpytest("--seconds=60", "-x", "-q")
+		result.assert_outcomes(failed=1, errors=1)
+		result.stdout.fnmatch_lines(["*RuntimeError: finalizer error*"])
+
+	def test_duration_preserves_session_across_modules(self, testdir: Pytester):
+		testdir.makeconftest("""
+            import pytest
+            from pytest_loop import PyTest_Loop
+
+            @pytest.fixture(scope="session", autouse=True)
+            def shared():
+                state = {"calls": 0, "module_setups": 0, "module_teardowns": 0}
+                yield state
+                assert PyTest_Loop.is_duration_mode_finished()
+                assert state == {"calls": 4, "module_setups": 4, "module_teardowns": 4}
+
+            @pytest.fixture(scope="module", autouse=True)
+            def module(shared):
+                shared["module_setups"] += 1
+                yield
+                shared["module_teardowns"] += 1
+        """)
+		test = """
+            from pytest_loop import PyTest_Loop
+            def test_run(shared):
+                shared["calls"] += 1
+                if shared["calls"] == 4:
+                    PyTest_Loop._start_time -= 100
+        """
+		testdir.makepyfile(test_one=test, test_two=test)
+		result = testdir.runpytest("--seconds=60", "-q")
+		result.assert_outcomes(passed=4)
+		assert result.ret == 0
+
+	def test_duration_finalizer_error_is_reported(self, testdir: Pytester):
+		testdir.makepyfile("""
+            import pytest
+            from pytest_loop import PyTest_Loop
+
+            @pytest.fixture(scope="session", autouse=True)
+            def shared():
+                yield
+                raise RuntimeError("final duration teardown failed")
+
+            def test_run():
+                PyTest_Loop._start_time -= 100
+        """)
+		result = testdir.runpytest("--seconds=60", "-q")
+		result.assert_outcomes(passed=1, errors=1)
+		result.stdout.fnmatch_lines(["*RuntimeError: final duration teardown failed*"])
+
+	def test_duration_stops_after_teardown_error_and_delay(self, testdir: Pytester):
+		testdir.makepyfile("""
+            import pytest
+            from pathlib import Path
+            from pytest_loop import PyTest_Loop
+
+            @pytest.fixture(scope="session", autouse=True)
+            def shared():
+                yield
+                assert PyTest_Loop.is_duration_mode_finished()
+                Path("finished").write_text("yes")
+
+            @pytest.fixture(autouse=True)
+            def function():
+                yield
+                raise RuntimeError("function teardown failed")
+
+            def test_run():
+                pass
+        """)
+		result = testdir.runpytest("--seconds=0.1", "--delay=0.2", "-q")
+		result.assert_outcomes(passed=1, errors=1)
+		result.stdout.fnmatch_lines(["*RuntimeError: function teardown failed*"])
+		assert testdir.tmpdir.join("finished").read() == "yes"
+
+	def test_duration_state_resets_between_sessions(self, testdir: Pytester):
+		testdir.makepyfile("""
+            from pytest_loop import PyTest_Loop
+
+            def test_state():
+                assert PyTest_Loop.is_duration_mode_finished()
+        """)
+		first = testdir.runpytest("--seconds=60", "-x", "-q")
+		assert first.ret == 1
+		second = testdir.runpytest("-q")
+		second.assert_outcomes(passed=1)
+		assert second.ret == 0
+
+	def test_duration_with_no_tests_exits(self, testdir: Pytester):
+		testdir.makepyfile("def helper(): pass")
+		result = testdir.runpytest("--seconds=60", "-q")
+		assert result.ret == 5
+
+	@pytest.mark.parametrize("option", ["--delay=-1", "--delay=nan", "--seconds=nan"])
+	def test_duration_rejects_invalid_time(self, testdir: Pytester, option):
+		testdir.makepyfile("def test_example(): pass")
+		result = testdir.runpytest("--seconds=60", option, "-q")
+		assert result.ret != 0
+		result.stdout.fnmatch_lines(["*InvalidTimeParameterError*"])
+
+	def test_duration_interrupt_finalizes(self, testdir: Pytester):
+		testdir.makepyfile("""
+            import pytest
+            from pathlib import Path
+            from pytest_loop import PyTest_Loop
+
+            @pytest.fixture(scope="session", autouse=True)
+            def shared():
+                yield
+                assert PyTest_Loop.is_duration_mode_finished()
+                Path("finished").write_text("yes")
+
+            def test_interrupt():
+                pytest.exit("stop")
+        """)
+		result = testdir.runpytest("--seconds=60", "-q")
+		assert result.ret != 0
+		assert testdir.tmpdir.join("finished").read() == "yes"
+
+	def test_duration_state_restored_after_nested_session(self, testdir: Pytester):
+		testdir.makepyfile(nested="""
+            from pytest_loop import PyTest_Loop
+            def test_inner():
+                assert PyTest_Loop.is_duration_mode_finished()
+        """, test_outer="""
+            import pytest
+            from pytest_loop import PyTest_Loop
+            def test_outer():
+                assert not PyTest_Loop.is_duration_mode_finished()
+                assert pytest.main(["nested.py", "-q"]) == 0
+                assert not PyTest_Loop.is_duration_mode_finished()
+                PyTest_Loop._start_time -= 100
+        """)
+		result = testdir.runpytest("test_outer.py", "--seconds=60", "-q")
+		result.assert_outcomes(passed=1)
+		assert result.ret == 0
