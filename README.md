@@ -186,3 +186,9 @@ uv run tox
 The [documentation site](https://anogowski.github.io/pytest-loop/) includes
 the plugin API reference. The package's existing [README.rst](README.rst)
 continues to provide the package-description content used for distribution.
+
+Build the documentation locally with the locked documentation dependencies:
+
+```shell
+uv run --locked --no-default-groups --group docs mkdocs build --strict
+```
