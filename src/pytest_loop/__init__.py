@@ -235,17 +235,20 @@ class PyTest_Loop:
 		bool
 			Whether this hook handled the test-running loop.
 		"""
+		# Note 5: Collection errors stop execution unless pytest can continue.
 		if session.testsfailed and not session.config.option.continue_on_collection_errors:
 			error_count = session.testsfailed
 			error_suffix = "" if error_count == 1 else "s"
 			raise session.Interrupted(f"{error_count} error{error_suffix} during collection")
 
+		# Note 6: Collection-only mode must report items without running them.
 		if session.config.option.collectonly:
 			return True
 
 		start_time: float = time.monotonic()
 		total_time: float = self._get_total_time(session)
 		delay = self._get_delay_time(session)
+		# Note 7: Reject invalid pauses only when a duration loop can use them.
 		if total_time > 0 and (not math.isfinite(delay) or delay < 0):
 			raise InvalidTimeParameterError("Delay must be a finite, non-negative number.")
 		previous_state = (self.__class__._start_time, self.__class__._total_duration, self.__class__._finished)
@@ -256,40 +259,54 @@ class PyTest_Loop:
 
 		count: int = 0
 
+		# Note 8: The finally block restores shared state even when pytest stops.
 		try:
+			# Note 9: Count mode runs one pass; duration mode repeats until finished.
 			while session.items:
 				count += 1
 
+				# Note 10: Each pass visits the collected test items in order.
 				for index, item in enumerate(session.items):
-					# Note 1: Repeated passes reuse Item objects, so clear the prior report sections.
+					# Note 1: Later passes must not reuse an earlier test report.
 					item._report_sections.clear()  # clear reports for new test
 					self._last_in_iteration = index + 1 == len(session.items)
+					# Note 11: Reset teardown status at each pass boundary.
 					if self._last_in_iteration:
 						self._teardown_failed = False
 
+					# Note 12: Show progress only when repetition has a time limit.
 					if total_time > SHORTEST_AMOUNT_OF_TIME:
 						self._print_loop_count(count)
 
+					# Note 13: Reuse the first item only to preserve duration fixtures.
 					if self._last_in_iteration:
 						next_item = session.items[0] if total_time > 0 else None
+					# Note 14: Otherwise pytest tears down toward the next item.
 					else:
 						next_item = session.items[index + 1]
 					item.config.hook.pytest_runtest_protocol(item=item, nextitem=next_item)
+					# Note 15: Honor pytest's failure signal before starting more tests.
 					if session.shouldfail:
 						raise session.Failed(session.shouldfail)
+					# Note 16: A stop request also ends the current pass immediately.
 					if session.shouldstop:
 						raise session.Interrupted(session.shouldstop)
+				# Note 17: Pause after teardown failure only if another pass remains.
 				if self._teardown_failed and not self.is_duration_mode_finished():
 					time.sleep(delay)
+				# Note 18: A final teardown failure closes the duration loop.
 				if self._teardown_failed and self.is_duration_mode_finished():
 					self.__class__._finished = True
+				# Note 19: Count mode and completed duration mode both exit the loop.
 				if total_time == 0 or self.__class__._finished:
 					break
 			return True
 		finally:
 			self.__class__._active_runs -= 1
+			# Note 20: Nested runs restore the state that was active before them.
 			if self.__class__._active_runs:
 				self.__class__._start_time, self.__class__._total_duration, self.__class__._finished = previous_state
+			# Note 21: The outermost run leaves shared duration state inactive.
 			else:
 				self.__class__._total_duration = 0.0
 				self.__class__._finished = True
@@ -320,34 +337,46 @@ class PyTest_Loop:
 		None
 			Control to pytest while it runs the item's normal teardown.
 		"""
+		# Note 22: Stop duration looping before pytest releases fixtures on failure.
 		if self._total_duration > 0 and (item.session.shouldfail or item.session.shouldstop):
 			self.__class__._finished = True
 		outcome = yield
+		# Note 23: Count-based tests use pytest's ordinary fixture teardown.
 		if self._total_duration <= 0:
 			return
+		# Note 24: A failed teardown is recorded and handled after this hook exits.
 		if outcome.excinfo:
 			self._teardown_failed = self._last_in_iteration
 			return
 
+		# Note 25: Custom fixture handling runs only after normal teardown succeeds.
 		try:
 			session = item.session
+			# Note 26: Repeated execution of one item still needs function cleanup.
 			if self._last_in_iteration and nextitem is item:
 				# The same item must still release its function-scoped fixtures.
 				self._teardown_exact(item, item.parent)
 
+			# Note 27: Pytest stop signals require immediate release of all fixtures.
 			if session.shouldfail or session.shouldstop:
 				self.__class__._finished = True
 				self._teardown_exact(item, None)
+			# Note 28: Only the last item decides whether a duration pass is done.
 			elif self._last_in_iteration:
+				# Note 29: Wait between passes only while time remains.
 				if not self.is_duration_mode_finished():
 					time.sleep(self._get_delay_time(session))
+				# Note 30: Release fixtures when the deadline has elapsed.
 				if self.is_duration_mode_finished():
 					self.__class__._finished = True
 					self._teardown_exact(item, None)
+		# Note 31: Preserve teardown errors so pytest can report them.
 		except BaseException as error:
 			self._teardown_failed = self._last_in_iteration
+			# Note 32: Newer outcome objects can retain an exception directly.
 			if hasattr(outcome, "force_exception"):
 				outcome.force_exception(error)
+			# Note 33: Older outcome objects propagate the exception normally.
 			else:
 				raise
 
@@ -370,9 +399,11 @@ class PyTest_Loop:
 			The next node used to determine which fixtures remain active.
 		"""
 		teardown = item.session._setupstate.teardown_exact
-		# Note 2: This private hook's signature varies by pytest version, so inspect it before calling.
+		# Note 2: Pytest changed this private method's arguments across versions.
+		# Note 34: Match the call to the installed pytest signature.
 		if "item" in inspect.signature(teardown).parameters:
 			teardown(item, nextitem)
+		# Note 35: Older pytest versions accept only the next node.
 		else:
 			teardown(nextitem)
 
@@ -428,6 +459,7 @@ class PyTest_Loop:
 		minutes_in_seconds = session.config.option.minutes * SECONDS_IN_MINUTE
 		seconds = session.config.option.seconds
 		total_time = hours_in_seconds + minutes_in_seconds + seconds
+		# Note 36: NaN and infinity are invalid as well as negative durations.
 		if not math.isfinite(total_time) or total_time < SHORTEST_AMOUNT_OF_TIME:
 			raise InvalidTimeParameterError(f"Total time must be finite and at least {SHORTEST_AMOUNT_OF_TIME}!")
 		return total_time
@@ -477,7 +509,7 @@ class PyTest_Loop:
 		print(f" Loop # {count} ".center(column_length, "="))
 		print("\n")
 
-	# Note 3: The explicit fixture name prevents Python from mangling this dunder method's name.
+	# Note 3: An explicit fixture name avoids Python mangling this dunder method.
 	@pytest.fixture(name="__pytest_loop_step_number")
 	def __pytest_loop_step_number(self, request: FixtureRequest):
 		"""Provide the current count-loop parameter to pytest.
@@ -503,12 +535,17 @@ class PyTest_Loop:
 		"""
 		marker = request.node.get_closest_marker("loop")
 		count = marker and marker.args[0] or request.config.option.loop
+		# Note 37: The internal fixture is needed only for repeated tests.
 		if count > 1:
+			# Note 38: Indirect parametrization supplies the current loop value.
 			try:
 				return request.param
+			# Note 39: unittest classes cannot receive pytest's indirect parameter.
 			except AttributeError as error:
+				# Note 40: Warn for this known limitation instead of masking the test.
 				if issubclass(request.cls, TestCase):
 					warnings.warn("Repeating unittest class tests not supported", stacklevel=2)
+				# Note 41: Other missing parameters indicate an unsupported setup.
 				else:
 					raise UnexpectedError("This call couldn't work with pytest-loop. Please consider raising an issue with your usage.") from error
 
@@ -533,10 +570,12 @@ class PyTest_Loop:
 		count = metafunc.config.option.loop
 		m = metafunc.definition.get_closest_marker("loop")
 
+		# Note 42: A marker overrides the command-line default for this test.
 		if m is not None:
 			count = int(m.args[0])
+		# Note 43: A single run needs no extra fixture parameter.
 		if count > 1:
-			# Note 4: Indirect params pass each loop index through the fixture at its configured scope.
+			# Note 4: Indirect params pass each loop value through the fixture.
 			metafunc.fixturenames.append("__pytest_loop_step_number")
 
 			def make_progress_id(i, n=count) -> str:

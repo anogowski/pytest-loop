@@ -1,6 +1,11 @@
 Release Notes
 -------------
 
+**2.0.3**
+
+* Explain the plugin's execution and fixture-teardown flow with educational
+  comments.
+
 **2.0.2**
 
 * Clarify how pytest item reuse, fixture naming, and indirect parametrization
