@@ -261,7 +261,7 @@ class PyTest_Loop:
 				count += 1
 
 				for index, item in enumerate(session.items):
-					# Note 1: Later passes must not reuse an earlier test report.
+					# Note 1: Repeated passes reuse Item objects, so clear the prior report sections.
 					item._report_sections.clear()  # clear reports for new test
 					self._last_in_iteration = index + 1 == len(session.items)
 					if self._last_in_iteration:
@@ -370,7 +370,7 @@ class PyTest_Loop:
 			The next node used to determine which fixtures remain active.
 		"""
 		teardown = item.session._setupstate.teardown_exact
-		# Note 2: Pytest changed this private method's arguments across versions.
+		# Note 2: This private hook's signature varies by pytest version, so inspect it before calling.
 		if "item" in inspect.signature(teardown).parameters:
 			teardown(item, nextitem)
 		else:
@@ -477,7 +477,7 @@ class PyTest_Loop:
 		print(f" Loop # {count} ".center(column_length, "="))
 		print("\n")
 
-	# Note 4: An explicit fixture name avoids Python mangling this dunder method.
+	# Note 3: The explicit fixture name prevents Python from mangling this dunder method's name.
 	@pytest.fixture(name="__pytest_loop_step_number")
 	def __pytest_loop_step_number(self, request: FixtureRequest):
 		"""Provide the current count-loop parameter to pytest.
@@ -536,7 +536,7 @@ class PyTest_Loop:
 		if m is not None:
 			count = int(m.args[0])
 		if count > 1:
-			# Note 3: Indirect params pass each loop value through the fixture.
+			# Note 4: Indirect params pass each loop index through the fixture at its configured scope.
 			metafunc.fixturenames.append("__pytest_loop_step_number")
 
 			def make_progress_id(i, n=count) -> str:

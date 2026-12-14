@@ -1,6 +1,11 @@
 Release Notes
 -------------
 
+**2.0.2**
+
+* Clarify how pytest item reuse, fixture naming, and indirect parametrization
+  support repeated test execution.
+
 **2.0.0**
 
 * Require Python 3.11 or newer and pytest 9.0.2 through the pytest 9 series.
