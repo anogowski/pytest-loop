@@ -72,15 +72,20 @@ urls.Repository = "https://github.com/anogowski/pytest-loop.git"
 urls.Issues = "https://github.com/anogowski/pytest-loop/issues"
 urls.Changelog = "https://github.com/anogowski/pytest-loop/blob/master/CHANGELOG.rst"
 
-dependencies = ["pytest>=9.0.2,<10"]
+dependencies = ["pluggy>=1.6,<2", "pytest>=9.0.2,<10"]
 
 [project.optional-dependencies]
 test = ["tox"]
 
 [dependency-groups]
-dev = [
+test = [
 	"pytest>=9.0.2,<10",
+]
+dev = [
+	{ include-group = "test" },
 	"ruff",
+	"tox==4.23.0",
+	"tox-uv",
 	"ty",
 ]
 

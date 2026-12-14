@@ -166,6 +166,21 @@ def loop_file(tmp_path):
 Tests based on `unittest.TestCase` are not repeated. pytest-loop reports a
 warning for these tests.
 
+## Development
+
+Install the project's development and test dependencies and run the tests:
+
+```shell
+uv sync
+uv run pytest
+```
+
+Run the supported Python and pytest compatibility matrix with tox:
+
+```shell
+uv run tox
+```
+
 ## Documentation
 
 The [documentation site](https://anogowski.github.io/pytest-loop/) includes
