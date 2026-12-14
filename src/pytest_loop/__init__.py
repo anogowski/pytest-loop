@@ -3,21 +3,38 @@
 # License, v. 2.0. If a copy of the MPL was not distributed with this
 # file, You can obtain one at https://www.mozilla.org/en-US/MPL/2.0/.
 
+"""Provide pytest test-looping by count or duration.
+
+The plugin adds command-line options during pytest configuration and controls
+repeated execution through pytest's runtime hooks.
+
+Steps
+-----
+1. Register loop options and the marker during pytest configuration.
+2. Expand count-based loops during collection.
+3. Repeat complete test passes for duration-based loops.
+
+Notes
+-----
+Count-based loops are expanded during test parametrization. Duration-based
+loops repeat complete test passes until their time limit is reached.
+"""
+
 # System Imports
 import inspect
+import logging
 import math
 import re
 import shutil
 import time
-import logging
 import warnings
 from unittest import TestCase
 
 # PyTest Imports
 import pytest
-from pluggy import HookspecMarker
-from _pytest.main import Session
 from _pytest.config import Config
+from _pytest.main import Session
+from pluggy import HookspecMarker
 from pytest import FixtureRequest
 
 SECONDS_IN_HOUR: float = 3600
@@ -27,73 +44,125 @@ hookspec = HookspecMarker("pytest")
 
 
 class InvalidTimeParameterError(Exception):
+	"""Represent an invalid duration or delay configuration.
+
+	Steps
+	-----
+	1. Surface a negative or non-finite timing value as a plugin error.
+	"""
+
 	pass
 
 
 class UnexpectedError(Exception):
+	"""Represent an unsupported loop-fixture state.
+
+	Steps
+	-----
+	1. Surface a missing loop parameter when pytest cannot classify the test.
+	"""
+
 	pass
 
 
 def pytest_addoption(parser):
-	"""
-	Add our command line options.
+	"""Register pytest-loop command-line options.
+
+	Add count, duration, delay, and fixture-scope options to pytest.
+
+	Steps
+	-----
+	1. Create a dedicated pytest option group.
+	2. Register each supported loop option with its default and validation.
+
+	Parameters
+	----------
+	parser : pytest.Parser
+		Pytest's command-line option parser.
 	"""
 	pytest_loop = parser.getgroup("loop")
 	pytest_loop.addoption(
-	    "--delay",
-	    action="store",
-	    default=0,
-	    type=float,
-	    help="The amount of time to wait between each test loop.",
+		"--delay",
+		action="store",
+		default=0,
+		type=float,
+		help="The amount of time to wait between each test loop.",
 	)
 	pytest_loop.addoption(
-	    "--hours",
-	    action="store",
-	    default=0,
-	    type=float,
-	    help="The number of hours to loop the tests for.",
+		"--hours",
+		action="store",
+		default=0,
+		type=float,
+		help="The number of hours to loop the tests for.",
 	)
 	pytest_loop.addoption(
-	    "--minutes",
-	    action="store",
-	    default=0,
-	    type=float,
-	    help="The number of minutes to loop the tests for.",
+		"--minutes",
+		action="store",
+		default=0,
+		type=float,
+		help="The number of minutes to loop the tests for.",
 	)
 	pytest_loop.addoption(
-	    "--seconds",
-	    action="store",
-	    default=0,
-	    type=float,
-	    help="The number of seconds to loop the tests for.",
-	)
-
-	pytest_loop.addoption(
-	    '--loop',
-	    action='store',
-	    default=1,
-	    type=int,
-	    help='The number of times to loop each test',
+		"--seconds",
+		action="store",
+		default=0,
+		type=float,
+		help="The number of seconds to loop the tests for.",
 	)
 
 	pytest_loop.addoption(
-	    '--loop-scope',
-	    action='store',
-	    default='function',
-	    type=str,
-	    choices=('function', 'class', 'module', 'session'),
-	    help='Scope for looping tests',
+		"--loop",
+		action="store",
+		default=1,
+		type=int,
+		help="The number of times to loop each test",
+	)
+
+	pytest_loop.addoption(
+		"--loop-scope",
+		action="store",
+		default="function",
+		type=str,
+		choices=("function", "class", "module", "session"),
+		help="Scope for looping tests",
 	)
 
 
 @pytest.hookimpl(trylast=True)
 def pytest_configure(config: Config):
-	config.addinivalue_line('markers', 'loop(n): run the given test function `n` times.')
+	"""Register the loop marker and the plugin instance.
+
+	This hook makes the marker available to pytest and installs the runtime
+	hook implementation for the current test session.
+
+	Steps
+	-----
+	1. Register the ``loop`` marker description.
+	2. Create and register the plugin instance.
+
+	Parameters
+	----------
+	config : _pytest.config.Config
+		Pytest's configuration object for this test session.
+	"""
+	config.addinivalue_line("markers", "loop(n): run the given test function `n` times.")
 	config.pluginmanager.register(PyTest_Loop(config), PyTest_Loop.name)
 
 
 class PyTest_Loop:
-	name = 'pytest-loop'
+	"""Implement count-based and duration-based test repetition.
+
+	The plugin delegates count-based repetition to pytest parametrization and
+	controls repeated execution directly for duration-based runs.
+
+	Steps
+	-----
+	1. Receive pytest configuration and establish per-run state.
+	2. Repeat collected tests according to count or duration options.
+	3. Coordinate fixture teardown with each loop's completion.
+	"""
+
+	name = "pytest-loop"
 	_start_time = 0.0
 	_total_duration = 0.0
 	_finished = True
@@ -101,10 +170,40 @@ class PyTest_Loop:
 
 	@classmethod
 	def is_duration_mode_finished(cls) -> bool:
-		"""Return whether duration looping has reached its final teardown."""
+		"""Return whether duration looping has reached its final teardown.
+
+		Check the shared completion flag and, while a duration loop is active,
+		compare the monotonic clock with the requested duration.
+
+		Steps
+		-----
+		1. Return immediately when looping has already finished.
+		2. Otherwise compare elapsed monotonic time with the duration limit.
+
+		Returns
+		-------
+		bool
+			Whether duration looping has stopped or its time limit has elapsed.
+		"""
 		return cls._finished or time.monotonic() - cls._start_time > cls._total_duration
 
 	def __init__(self, config: Config):
+		"""Initialize per-run logging and teardown state.
+
+		Choose a logging level from pytest's verbosity and initialize the
+		per-instance state used while running repeated tests.
+
+		Steps
+		-----
+		1. Select debug logging only for high verbosity.
+		2. Configure the plugin logger.
+		3. Reset iteration and teardown state.
+
+		Parameters
+		----------
+		config : _pytest.config.Config
+			Pytest's configuration object for this test session.
+		"""
 		# turn debug prints on only if "-vv" or more passed
 		level = logging.DEBUG if config.option.verbose > 1 else logging.INFO
 		self.logger = logging.getLogger(self.name)
@@ -114,11 +213,33 @@ class PyTest_Loop:
 
 	@hookspec(firstresult=True)
 	def pytest_runtestloop(self, session: Session) -> bool:
-		"""
-		Reimplement the test loop but loop for the user defined amount of time.
+		"""Run collected tests repeatedly until the configured limit is met.
+
+		Count-based runs use the collected items once because collection has
+		already expanded them into loop parameters. Duration-based runs repeat
+		the items until a complete pass reaches the time limit.
+
+		Steps
+		-----
+		1. Respect collection-only mode and validate timing options.
+		2. Initialize shared duration state and execute each collected item.
+		3. Stop on pytest's failure or stop signals.
+		4. Restore shared state even when execution raises an exception.
+
+		Parameters
+		----------
+		session : _pytest.main.Session
+			The active pytest test session.
+
+		Returns
+		-------
+		bool
+			Whether this hook handled the test-running loop.
 		"""
 		if session.testsfailed and not session.config.option.continue_on_collection_errors:
-			raise session.Interrupted("%d error%s during collection" % (session.testsfailed, "s" if session.testsfailed != 1 else ""))
+			error_count = session.testsfailed
+			error_suffix = "" if error_count == 1 else "s"
+			raise session.Interrupted(f"{error_count} error{error_suffix} during collection")
 
 		if session.config.option.collectonly:
 			return True
@@ -141,6 +262,7 @@ class PyTest_Loop:
 				count += 1
 
 				for index, item in enumerate(session.items):
+					# Note 1: Later passes must not reuse an earlier test report.
 					item._report_sections.clear()  # clear reports for new test
 					self._last_in_iteration = index + 1 == len(session.items)
 					if self._last_in_iteration:
@@ -177,6 +299,29 @@ class PyTest_Loop:
 
 	@pytest.hookimpl(hookwrapper=True, tryfirst=True)
 	def pytest_runtest_teardown(self, item, nextitem):
+		"""Keep fixture teardown aligned with the final repeated test pass.
+
+		Retain fixtures between duration passes, then tear them down when
+		looping ends or pytest requests an early stop.
+
+		Steps
+		-----
+		1. Let pytest run the item's normal teardown.
+		2. Preserve active fixtures between duration passes.
+		3. Release fixtures after the final pass or a teardown failure.
+
+		Parameters
+		----------
+		item : _pytest.nodes.Item
+			The test item whose teardown is running.
+		nextitem : _pytest.nodes.Item or None
+			The next item pytest plans to run, if any.
+
+		Yields
+		------
+		None
+			Control to pytest while it runs the item's normal teardown.
+		"""
 		if self._total_duration > 0 and (item.session.shouldfail or item.session.shouldstop):
 			self.__class__._finished = True
 		outcome = yield
@@ -209,19 +354,52 @@ class PyTest_Loop:
 				raise
 
 	def _teardown_exact(self, item, nextitem):
+		"""Call pytest's fixture teardown hook with its supported signature.
+
+		Pytest versions differ in whether ``teardown_exact`` accepts the
+		current item as an argument, so inspect the callable before invoking it.
+
+		Steps
+		-----
+		1. Read the bound teardown method from the active session.
+		2. Match the call to the method's available parameters.
+
+		Parameters
+		----------
+		item : _pytest.nodes.Item
+			The item whose fixture state may need to be torn down.
+		nextitem : _pytest.nodes.Node or None
+			The next node used to determine which fixtures remain active.
+		"""
 		teardown = item.session._setupstate.teardown_exact
+		# Note 2: Pytest changed this private method's arguments across versions.
 		if "item" in inspect.signature(teardown).parameters:
 			teardown(item, nextitem)
 		else:
 			teardown(nextitem)
 
 	def _set_nodeid(self, nodeid: str, count: int) -> str:
-		"""
-		Helper function to set the loop count when using duration.
+		"""Add or replace the pass number in a test's display name.
 
-		:param nodeid: Name of test function.
-		:param count: Current loop count.
-		:return: Formatted string for test name.
+		Replace an existing duration-loop suffix so each pass has one current
+		count rather than an ever-growing sequence of suffixes.
+
+		Steps
+		-----
+		1. Build the suffix for the current pass.
+		2. Replace a previous suffix or append one when none exists.
+
+		Parameters
+		----------
+		nodeid : str
+			The original pytest test identifier.
+		count : int
+			The current duration-loop pass number.
+
+		Returns
+		-------
+		str
+			The identifier with the current pass number.
 		"""
 		pattern = r"\[ \d+ \]"
 		run_str = f"[ {count} ]"
@@ -232,20 +410,52 @@ class PyTest_Loop:
 		return nodeid
 
 	def _get_delay_time(self, session: Session) -> float:
-		"""
-		Helper function to extract the delay time from the session.
+		"""Read the configured pause between duration-loop passes.
 
-		:param session: Pytest session object.
-		:return: Returns the delay time for each test loop.
+		Use the delay value parsed by pytest's command-line configuration.
+
+		Steps
+		-----
+		1. Read the delay option from the active session configuration.
+
+		Parameters
+		----------
+		session : _pytest.main.Session
+			The active pytest test session.
+
+		Returns
+		-------
+		float
+			The configured delay in seconds.
 		"""
 		return session.config.option.delay
 
 	def _get_total_time(self, session: Session) -> float:
-		"""
-		Takes all the user available time options, adds them and returns it in seconds.
+		"""Convert the configured hours, minutes, and seconds to seconds.
 
-		:param session: Pytest session object.
-		:return: Returns total amount of time in seconds.
+		Combine the three duration options into a single value and reject
+		negative or non-finite results.
+
+		Steps
+		-----
+		1. Convert hours and minutes to seconds.
+		2. Add the configured seconds.
+		3. Validate that the total is finite and non-negative.
+
+		Parameters
+		----------
+		session : _pytest.main.Session
+			The active pytest test session.
+
+		Returns
+		-------
+		float
+			The total requested duration in seconds.
+
+		Raises
+		------
+		InvalidTimeParameterError
+			If the combined duration is negative or not finite.
 		"""
 		hours_in_seconds = session.config.option.hours * SECONDS_IN_HOUR
 		minutes_in_seconds = session.config.option.minutes * SECONDS_IN_MINUTE
@@ -256,64 +466,133 @@ class PyTest_Loop:
 		return total_time
 
 	def _timed_out(self, session: Session, start_time: float) -> bool:
-		"""
-		Helper function to check if the user specified amount of time has lapsed.
+		"""Check whether the requested duration has elapsed.
 
-		:param session: Pytest session object.
-		:return: Returns True if the timeout has expired, False otherwise.
+		Measure elapsed time with the monotonic clock so system clock changes
+		do not affect duration-loop decisions.
+
+		Steps
+		-----
+		1. Read the configured duration.
+		2. Compare it with the elapsed monotonic time.
+
+		Parameters
+		----------
+		session : _pytest.main.Session
+			The active pytest test session.
+		start_time : float
+			The monotonic-clock value recorded when looping started.
+
+		Returns
+		-------
+		bool
+			Whether the configured duration has elapsed.
 		"""
 		return time.monotonic() - start_time > self._get_total_time(session)
 
 	def _print_loop_count(self, count: int):
-		"""
-		Helper function to simply print out what loop number we're on.
+		"""Print a terminal banner for a duration-loop pass.
 
-		:param count: The number to print.
-		:return: None.
+		Center the current pass number across the available terminal width.
+
+		Steps
+		-----
+		1. Read the terminal width.
+		2. Print a centered pass-number banner.
+
+		Parameters
+		----------
+		count : int
+			The current pass number.
 		"""
 		column_length = shutil.get_terminal_size().columns
 		print("\n")
 		print(f" Loop # {count} ".center(column_length, "="))
 		print("\n")
 
-	@pytest.fixture()
+	# Note 4: An explicit fixture name avoids Python mangling this dunder method.
+	@pytest.fixture(name="__pytest_loop_step_number")
 	def __pytest_loop_step_number(self, request: FixtureRequest):
-		"""
-		Fixture function to set step number for loop.
+		"""Provide the current count-loop parameter to pytest.
 
-		:param request: The number to print.
-		:return: request.param.
+		Read the parameter created during collection and expose it to tests
+		that request the internal loop fixture.
+
+		Steps
+		-----
+		1. Determine the effective loop count from the marker or option.
+		2. Return pytest's indirect parameter when looping is enabled.
+		3. Report unsupported ``unittest.TestCase`` repetition.
+
+		Parameters
+		----------
+		request : _pytest.fixtures.FixtureRequest
+			Pytest's request object, including the current indirect parameter.
+
+		Returns
+		-------
+		int or None
+			The zero-based loop parameter, or ``None`` when looping is disabled.
 		"""
 		marker = request.node.get_closest_marker("loop")
 		count = marker and marker.args[0] or request.config.option.loop
 		if count > 1:
 			try:
 				return request.param
-			except AttributeError:
+			except AttributeError as error:
 				if issubclass(request.cls, TestCase):
-					warnings.warn("Repeating unittest class tests not supported")
+					warnings.warn("Repeating unittest class tests not supported", stacklevel=2)
 				else:
-					raise UnexpectedError("This call couldn't work with pytest-loop. "
-					                      "Please consider raising an issue with your usage.")
+					raise UnexpectedError("This call couldn't work with pytest-loop. Please consider raising an issue with your usage.") from error
 
 	@pytest.hookimpl(trylast=True)
 	def pytest_generate_tests(self, metafunc):
-		"""
-		Hook function to create tests based on loop value.
+		"""Parametrize tests when a count-based loop is requested.
 
-		:param metafunc: pytest metafunction
-		:return: None.
+		Add an indirect fixture parameter for each repetition and use pytest's
+		configured fixture scope to control its lifetime.
+
+		Steps
+		-----
+		1. Read the command-line loop count and any test marker override.
+		2. Add the internal fixture and readable parameter identifiers.
+		3. Parametrize the test at the requested scope when the count exceeds one.
+
+		Parameters
+		----------
+		metafunc : _pytest.python.Metafunc
+			Pytest's collection-time interface for parametrizing a test.
 		"""
 		count = metafunc.config.option.loop
-		m = metafunc.definition.get_closest_marker('loop')
+		m = metafunc.definition.get_closest_marker("loop")
 
 		if m is not None:
 			count = int(m.args[0])
 		if count > 1:
+			# Note 3: Indirect params pass each loop value through the fixture.
 			metafunc.fixturenames.append("__pytest_loop_step_number")
 
 			def make_progress_id(i, n=count) -> str:
-				return f' {i+1} / {n} '
+				"""Format one loop parameter as a readable progress identifier.
+
+				Steps
+				-----
+				1. Convert the zero-based parameter index to a one-based value.
+				2. Include that value and the total count in the identifier.
+
+				Parameters
+				----------
+				i : int
+					The zero-based index of the current loop parameter.
+				n : int, default=count
+					The total number of loop parameters.
+
+				Returns
+				-------
+				str
+					A progress identifier in ``current / total`` form.
+				"""
+				return f" {i + 1} / {n} "
 
 			scope = metafunc.config.option.loop_scope
-			metafunc.parametrize('__pytest_loop_step_number', range(count), indirect=True, ids=make_progress_id, scope=scope)
+			metafunc.parametrize("__pytest_loop_step_number", range(count), indirect=True, ids=make_progress_id, scope=scope)

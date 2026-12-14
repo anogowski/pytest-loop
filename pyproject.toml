@@ -76,7 +76,62 @@ urls.Changelog = "https://github.com/anogowski/pytest-loop/blob/master/CHANGELOG
 
 dependencies = ["pytest"]
 
-project.optional-dependencies = ["tox"]
+[project.optional-dependencies]
+test = ["tox"]
+
+[dependency-groups]
+dev = [
+	"pytest",
+	"ruff",
+	"ty; python_version >= '3.8'",
+]
+
+[tool.uv]
+package = true
+
+[tool.ruff]
+line-length = 150
+indent-width = 4
+target-version = "py37"
+preview = true
+output-prefer-rule-codes = false
+
+[tool.ruff.lint]
+select = [
+	"E",
+	"W",
+	"F",
+	"I",
+	"B",
+	"UP",
+	"D",
+]
+ignore = [
+	"W191",
+	"D206",
+	"UP009",
+	"D420", # incorrect-docstring-section-order (allows custom Steps section)
+]
+
+[tool.ruff.lint.pydocstyle]
+convention = "numpy"
+
+[tool.ruff.format]
+quote-style = "double"
+indent-style = "tab"
+docstring-code-format = true
+
+[tool.ty.environment]
+python-version = "3.7"
+
+[tool.ty.src]
+include = ["src", "tests"]
+
+[tool.ty.rules]
+unused-ignore-comment = "warn"
+possibly-unresolved-reference = "error"
+invalid-argument-type = "error"
+invalid-explicit-return = "error"
 
 [project.entry-points.pytest11]
 loop = "pytest_loop"

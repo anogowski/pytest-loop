@@ -1,0 +1,18 @@
+site_name: pytest-loop
+site_url: https://anogowski.github.io/pytest-loop/
+repo_url: https://github.com/anogowski/pytest-loop
+
+nav:
+  - Home: index.md
+  - API reference: api.md
+
+theme:
+  name: mkdocs
+
+plugins:
+  - search
+  - mkdocstrings:
+      handlers:
+        python:
+          paths:
+            - src

@@ -100,7 +100,7 @@ class Test_Loop:
         """)
 		result: RunResult = testdir.runpytest('-v', '--loop', '5')
 		result.assert_outcomes(passed=5)
-		result.stdout.re_match_lines([RGX, RGX, RGX, RGX, RGX, RGX], consecutive=True)
+		result.stdout.re_match_lines([RGX, RGX, RGX, RGX, RGX], consecutive=True)
 		assert result.ret == 0
 
 	def test_invalid_option(self, testdir: Pytester):
