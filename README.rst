@@ -28,8 +28,8 @@ Requirements
 ------------
 
 You will need the following prerequisites in order to use pytest-loop:
-- Python 3.7+ or PyPy
-- pytest 7 or newer
+- Python 3.11 or newer
+- pytest 9.0.2 or newer, within the pytest 9 series
 
 Installation
 ------------

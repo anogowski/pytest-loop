@@ -7,8 +7,8 @@ integrates with it.
 
 ## Prerequisites
 
-- Python 3.7 or newer (or PyPy)
-- pytest 7 or newer
+- Python 3.11 or newer
+- pytest 9.0.2 or newer, within the pytest 9 series
 - [uv](https://docs.astral.sh/uv/)
 
 ## Create a project and install pytest-loop
@@ -138,8 +138,7 @@ fixture setup across loop values.
    different count for an individual test.
 3. **Execution:** Pytest runs the parametrized test cases normally for a
    count-based loop. For duration mode, the plugin repeats complete passes
-   over the collected items and updates the displayed test identifier with
-   the pass number.
+   over the collected items and displays a banner with the pass number.
 4. **Fixtures and teardown:** Pytest fixture scopes continue to control setup
    and teardown. During duration mode, the plugin lets the current pass finish
    and releases remaining fixtures when looping stops.

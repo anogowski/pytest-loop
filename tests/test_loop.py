@@ -218,6 +218,36 @@ class Test_Loop:
 		result.assert_outcomes(passed=1)
 		assert result.ret == 0
 
+	def test_duration_reports_pass_numbers_without_changing_nodeid(self, testdir: Pytester):
+		"""Verify duration passes retain the collected test identifier.
+
+		Steps
+		-----
+		1. Run two duration-loop passes.
+		2. Check the pass banners and the collected item identifier.
+		"""
+		testdir.makepyfile("""
+            from pytest_loop import PyTest_Loop
+
+            calls = 0
+
+            def test_run(request):
+                global calls
+                assert request.node.nodeid.endswith("::test_run")
+                calls += 1
+                if calls == 2:
+                    PyTest_Loop._start_time -= 100
+        """)
+		result = testdir.runpytest("--seconds=60", "-v")
+		result.assert_outcomes(passed=2)
+		result.stdout.fnmatch_lines([
+			"*Loop # 1*",
+			"*::test_run PASSED*",
+			"*Loop # 2*",
+			"*::test_run PASSED*",
+		])
+		assert result.ret == 0
+
 	def test_duration_failure_finalizes_shared_fixtures(self, testdir: Pytester):
 		testdir.makepyfile("""
             import pytest

@@ -24,7 +24,6 @@ loops repeat complete test passes until their time limit is reached.
 import inspect
 import logging
 import math
-import re
 import shutil
 import time
 import warnings
@@ -270,7 +269,6 @@ class PyTest_Loop:
 
 					if total_time > SHORTEST_AMOUNT_OF_TIME:
 						self._print_loop_count(count)
-						item._nodeid = self._set_nodeid(item._nodeid, count)
 
 					if self._last_in_iteration:
 						next_item = session.items[0] if total_time > 0 else None
@@ -377,37 +375,6 @@ class PyTest_Loop:
 			teardown(item, nextitem)
 		else:
 			teardown(nextitem)
-
-	def _set_nodeid(self, nodeid: str, count: int) -> str:
-		"""Add or replace the pass number in a test's display name.
-
-		Replace an existing duration-loop suffix so each pass has one current
-		count rather than an ever-growing sequence of suffixes.
-
-		Steps
-		-----
-		1. Build the suffix for the current pass.
-		2. Replace a previous suffix or append one when none exists.
-
-		Parameters
-		----------
-		nodeid : str
-			The original pytest test identifier.
-		count : int
-			The current duration-loop pass number.
-
-		Returns
-		-------
-		str
-			The identifier with the current pass number.
-		"""
-		pattern = r"\[ \d+ \]"
-		run_str = f"[ {count} ]"
-		if re.search(pattern, nodeid):
-			nodeid = re.sub(pattern, run_str, nodeid)
-		else:
-			nodeid = nodeid + run_str
-		return nodeid
 
 	def _get_delay_time(self, session: Session) -> float:
 		"""Read the configured pause between duration-loop passes.

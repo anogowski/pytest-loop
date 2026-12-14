@@ -46,7 +46,7 @@ keywords = [
 	"pytest-rerun",
 	"pytest-stress",
 ]
-requires-python = ">=3.7"
+requires-python = ">=3.11"
 py_modules = ["src/pytest_loop/pytest_loop"]
 classifiers = [
 	"Development Status :: 5 - Production/Stable",
@@ -58,13 +58,11 @@ classifiers = [
 	"Operating System :: POSIX",
 	"Programming Language :: Python",
 	"Programming Language :: Python :: 3 :: Only",
-	"Programming Language :: Python :: 3.7",
-	"Programming Language :: Python :: 3.8",
-	"Programming Language :: Python :: 3.9",
-	"Programming Language :: Python :: 3.10",
 	"Programming Language :: Python :: 3.11",
 	"Programming Language :: Python :: 3.12",
 	"Programming Language :: Python :: 3.13",
+	"Programming Language :: Python :: 3.14",
+	"Programming Language :: Python :: 3.15",
 	"Topic :: Software Development :: Quality Assurance",
 	"Topic :: Software Development :: Testing",
 	"Topic :: Utilities",
@@ -74,16 +72,16 @@ urls.Repository = "https://github.com/anogowski/pytest-loop.git"
 urls.Issues = "https://github.com/anogowski/pytest-loop/issues"
 urls.Changelog = "https://github.com/anogowski/pytest-loop/blob/master/CHANGELOG.rst"
 
-dependencies = ["pytest"]
+dependencies = ["pytest>=9.0.2,<10"]
 
 [project.optional-dependencies]
 test = ["tox"]
 
 [dependency-groups]
 dev = [
-	"pytest",
+	"pytest>=9.0.2,<10",
 	"ruff",
-	"ty; python_version >= '3.8'",
+	"ty",
 ]
 
 [tool.uv]
@@ -92,7 +90,7 @@ package = true
 [tool.ruff]
 line-length = 150
 indent-width = 4
-target-version = "py37"
+target-version = "py311"
 preview = true
 output-prefer-rule-codes = false
 
@@ -122,7 +120,7 @@ indent-style = "tab"
 docstring-code-format = true
 
 [tool.ty.environment]
-python-version = "3.7"
+python-version = "3.11"
 
 [tool.ty.src]
 include = ["src", "tests"]

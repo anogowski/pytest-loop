@@ -1,6 +1,12 @@
 Release Notes
 -------------
 
+**2.0.0**
+
+* Require Python 3.11 or newer and pytest 9.0.2 through the pytest 9 series.
+* Support duration loops with pytest 9.2. Pass numbers appear in loop banners;
+  test identifiers remain unchanged.
+
 **1.0.14**
 
 * Preserve shared fixtures between duration-based passes and finalize them when looping stops.
